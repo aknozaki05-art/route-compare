@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>乗換案内 2つの結果を比べる</title>
+<meta name="robots" content="noindex, nofollow">
+<meta name="description" content="乗換案内の検索結果を2つ貼って、所要時間・金額・経由駅を比べるページ。夜間の待ち時間は差し引けます。">
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1b1f24;--mute:#667085;--line:#d9dde3;--acc:#1b6ef3;--ok:#067647;--warn:#b54708;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#14171b;--card:#1d2127;--fg:#e8eaed;--mute:#9aa3ad;--line:#333a42;--acc:#6ea2ff;--ok:#5bd69a;--warn:#f0a35e}}
+:root[data-theme="dark"]{--bg:#14171b;--card:#1d2127;--fg:#e8eaed;--mute:#9aa3ad;--line:#333a42;--acc:#6ea2ff;--ok:#5bd69a;--warn:#f0a35e}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 system-ui,"Hiragino Sans","Noto Sans JP",sans-serif}
+main{max-width:900px;margin:0 auto;padding:16px}h1{font-size:20px;margin:4px 0 8px}h2{font-size:15px;margin:0 0 6px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:12px}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
+label{display:block;font-size:12px;color:var(--mute);margin:8px 0 2px}
+input,textarea{width:100%;box-sizing:border-box;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px}
+textarea{font-family:ui-monospace,Menlo,monospace;font-size:12px;resize:vertical}
+.g{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.cond{font-size:13px;color:var(--mute);margin-top:4px}small{color:var(--mute)}
+.route{font-size:13px;border-left:3px solid var(--acc);padding-left:8px;margin-top:8px;white-space:pre-wrap}
+table{border-collapse:collapse;width:100%;font-size:14px}th,td{border-bottom:1px solid var(--line);padding:6px;text-align:left}
+.big{font-size:20px;font-weight:700}.ok{color:var(--ok)}.warn{color:var(--warn)}
+button{background:var(--acc);color:#fff;border:0;border-radius:8px;padding:9px 16px;font:inherit;font-weight:600;cursor:pointer;margin-top:8px}
+</style>
+</head>
+<body>
+<main>
+<h1>🚃 乗換案内 2つの結果を比べる</h1>
+<p><small>Yahoo!路線情報などの検索結果ページで、結果の文章を選んでコピーし、下の枠に貼ってください。このページは外部のサイトに接続できないので、URLだけでは中身を読めません(URLを貼ると、検索条件だけ読み取ります)。読み取った数字は、必ず見比べて直してください。</small></p>
+<div class="cols" id="cols"></div>
+<div class="card" id="cmp"></div>
+<button id="copy">比較結果をコピー</button>
+<p><small>夜間の待ち時間:同じ駅での待ちが下の分数以上なら、終電から始発までの待ちとみなして差し引き候補にします。</small></p>
+<div style="max-width:260px"><label>夜間とみなす待ち時間(分以上)</label><input id="thr" type="number" value="180" min="30"></div>
+<p><small>このページは個人が作った比較ツールで、Yahoo!路線情報などの各サービスとは関係ありません。貼り付けた内容はお使いの端末のブラウザ内だけで処理され、保存も送信もされません。時刻や金額は、乗る前に必ず公式の情報で確認してください。</small></p>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??"").replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+const dur=m=>m==null||isNaN(m)?"-":(m<0?"−":"")+Math.floor(Math.abs(m)/60)+"時間"+String(Math.abs(m)%60).padStart(2,"0")+"分";
+const yen=v=>v==null||v===""||isNaN(v)?"-":Number(v).toLocaleString()+"円";
+const hm=t=>String(Math.floor(t/60)%24).padStart(2,"0")+":"+String(t%60).padStart(2,"0")+(t>=1440?"(+"+Math.floor(t/1440)+"日)":"");
+const norm=t=>t.replace(/[０-９]/g,c=>String.fromCharCode(c.charCodeAt(0)-65248)).replace(/：/g,":");
+const R={A:{},B:{}};
+function parseUrl(u){
+  try{const p=new URL(u.trim()).searchParams;if(!p.get("from"))return"";
+    const sh=p.get("shin"),ex=p.get("ex");
+    return p.get("from")+" → "+(p.getAll("via").length?p.getAll("via").join("・")+" → ":"")+p.get("to")+" / "+p.get("y")+"-"+p.get("m")+"-"+p.get("d")+" "+p.get("hh")+":"+p.get("m1")+p.get("m2")+(sh!==null?" / 新幹線 "+(sh=="0"?"不使用":"使用")+"・有料特急 "+(ex=="0"?"不使用":"使用")+"(推定)":"")}
+  catch(e){return""}
+}
+function parseRes(raw,thr,idx){
+  const t=norm(raw),c=s=>+s.replace(/,/g,"");
+  const hits=[...t.matchAll(/(\d{1,2}):(\d{2})発→(\d{1,2}):(\d{2})着/g)];
+  const h0=hits[Math.min(Math.max((idx||1)-1,0),Math.max(hits.length-1,0))],h1=hits[hits.indexOf(h0)+1];
+  const body=hits.length?t.slice(h0.index,h1?h1.index:undefined):t;
+  const lines=body.split("\n").map(s=>s.trim()).filter(Boolean),o={};
+  let m=body.match(/(\d{1,2}):(\d{2})発→(\d{1,2}):(\d{2})着\s*(?:(\d+)時間)?\s*(?:(\d+)分)?/);
+  if(m){o.dep=+m[1]*60+ +m[2];o.arr=+m[3]*60+ +m[4];if(m[5]||m[6])o.min=(+m[5]||0)*60+(+m[6]||0)}
+  m=body.match(/乗換[:：]\s*(\d+)\s*回/);if(m)o.xfer=+m[1];
+  m=body.match(/(?:IC優先|きっぷ優先|現金優先)[:：]\s*([\d,]+)\s*円/);const total=m?c(m[1]):null;
+  const sp=body.match(/乗車券\s*([\d,]+)\s*円[\s\u3000]*特別料金\s*([\d,]+)\s*円/);
+  const ev=[],seg=[];let prev=0,pa=null,pd=null,al=null,cur=null,col=false,exp=0,expHit=false;
+  const fix=x=>{while(x<prev)x+=1440;prev=x;return x};
+  for(const l of lines){
+    const a=l.match(/^(\d{1,2}):(\d{2})(着|発)?$/);
+    if(a){col=false;const x=fix(+a[1]*60+ +a[2]);if(a[3]=="着")pa=x;else if(a[3]=="発")pd=x;else al=x;continue}
+    if(/【乗換不要】/.test(l)){
+      cur={st:l.replace(/【.*?】/g,"").trim(),arr:al,dep:al,tr:"",pass:1};ev.push(cur);al=null;col=true;continue}
+    if(/時刻表/.test(l)){
+      const nm=l.replace(/^[発着][\t ]+/,"").replace(/時刻表.*$/,"").replace(/[(（].*?[)）]/g,"").trim();
+      cur={st:nm,arr:pa,dep:pd,tr:""};
+      if(al!=null){if(/^発/.test(l))cur.dep=al;else cur.arr=al}
+      ev.push(cur);pa=pd=al=null;col=true;continue}
+    if(!col||!cur)continue;
+    if(/^\[.*\]/.test(l)||/^\d+駅$/.test(l)||/運転計画/.test(l))continue;
+    const f=l.match(/^([\d,]+)円$/);if(f){seg.push(c(f[1]));continue}
+    const e=l.match(/(特急|新幹線|指定席|自由席|グリーン).*?([\d,]+)円/);if(e){exp+=c(e[2]);expHit=true;continue}
+    cur.tr+=(cur.tr?" ":"")+l.replace(/^当駅始発/,"");
+  }
+  o.ev=ev;
+  if(o.min==null&&ev.length>1){const f=ev[0].dep,l=ev[ev.length-1].arr;if(f!=null&&l!=null)o.min=l-f}
+  let wait=0;const txt=[];
+  for(let i=0;i<ev.length-1;i++){
+    const e=ev[i],n=ev[i+1];
+    if(e.arr!=null&&e.dep!=null&&e.dep-e.arr>=thr){wait+=e.dep-e.arr;txt.push("  (夜間の待ち "+dur(e.dep-e.arr)+")")}
+    txt.push(hm(e.dep??0)+" "+e.st+(e.pass?"(乗換不要)":"")+" → "+hm(n.arr??0)+" "+n.st+(n.pass?"(乗換不要)":"")+(e.tr?"  ["+e.tr+"]":""));
+  }
+  o.wait=wait;o.route=txt.join("\n");
+  if(sp){o.fare=c(sp[1]);o.exp=c(sp[2]);o.total=total}
+  else if(total!=null){o.exp=expHit?exp:0;o.fare=total-o.exp;o.total=total}
+  else if(seg.length){o.fare=seg.reduce((a,b)=>a+b,0);o.exp=expHit?exp:0}
+  const ok=(n,v)=>(v!=null&&!(typeof v=="number"&&isNaN(v))?"○":"×")+n;
+  o.status="読み取り: "+[ok("所要時間",o.min),ok("乗換",o.xfer),ok("運賃",o.fare),ok("経路("+ev.length+"駅)",ev.length>1?1:null)].join(" ");
+  return o;
+}
+function panel(k,name){
+  const d=document.createElement("div");d.className="card";
+  d.innerHTML='<h2>'+name+'</h2><label>検索結果ページのURL(任意)</label><input id="u'+k+'"><div class="cond" id="c'+k+'"></div>'
+  +'<label>結果の文章を貼る(ページ全体をコピーして貼って大丈夫です)</label><textarea id="t'+k+'" rows="6"></textarea><div class="cond" id="s'+k+'"></div>'
+  +'<div class="g"><div><label>所要時間(分)</label><input id="m'+k+'" type="number"></div><div><label>夜間の待ち(差し引く分)</label><input id="w'+k+'" type="number" value="0"></div><div><label>乗換(回)</label><input id="x'+k+'" type="number"></div><div><label>ルート番号(複数のとき)</label><input id="n'+k+'" type="number" value="1" min="1"></div>'
+  +'<div><label>運賃(円)</label><input id="f'+k+'" type="number"></div><div><label>特急券など(円)</label><input id="e'+k+'" type="number"></div></div>'
+  +'<div class="route" id="r'+k+'"></div>';
+  $("cols").appendChild(d);
+  $("u"+k).oninput=()=>{$("c"+k).textContent=parseUrl($("u"+k).value);render()};
+  const reparse=()=>{
+    const o=parseRes($("t"+k).value,+$("thr").value||180,+$("n"+k).value||1);R[k]=o;
+    $("m"+k).value=o.min??"";$("w"+k).value=o.wait||0;$("x"+k).value=o.xfer??"";$("f"+k).value=o.fare??"";$("e"+k).value=o.exp??"";
+    $("r"+k).textContent=o.route||"(経路の並びは読み取れませんでした)";$("s"+k).textContent=o.status;render()};
+  $("t"+k).oninput=reparse;$("n"+k).oninput=()=>{if($("t"+k).value)reparse()};
+  ["m","w","x","f","e"].forEach(p=>$(p+k).oninput=render);
+}
+const num=id=>$(id).value===""?null:+$(id).value;
+function get(k){const m=num("m"+k),w=num("w"+k)||0;return{m,w,eff:m==null?null:m-w,x:num("x"+k),f:num("f"+k),e:num("e"+k),route:$("r"+k).textContent,cond:$("c"+k).textContent,st:(R[k].ev||[]).map(e=>e.st).join(" → ")}}
+let summary="";
+function render(){
+  const A=get("A"),B=get("B");
+  const row=(l,a,b,d)=>"<tr><td>"+l+"</td><td>"+a+"</td><td>"+b+"</td><td>"+d+"</td></tr>";
+  const df=(a,b,f)=>a==null||b==null?"-":f(a-b);
+  const dd=df(A.eff,B.eff,v=>(v==0?"同じ":dur(Math.abs(v))+(v<0?" Aが短い":" Bが短い")));
+  const dm=(a,b)=>df(a,b,v=>(v==0?"同じ":yen(Math.abs(v))+(v<0?" Aが安い":" Bが安い")));
+  const tot=x=>x.f==null&&x.e==null?null:(x.f||0)+(x.e||0);
+  $("cmp").innerHTML='<h2>比較</h2><table><tr><th></th><th>A</th><th>B</th><th>差</th></tr>'
+   +row("所要時間",dur(A.m),dur(B.m),df(A.m,B.m,v=>v==0?"同じ":dur(Math.abs(v))))
+   +row("夜間の待ち(差し引き)","−"+dur(A.w),"−"+dur(B.w),"")
+   +row("<b>実質の所要時間</b>","<span class=big>"+dur(A.eff)+"</span>","<span class=big>"+dur(B.eff)+"</span>","<b class=ok>"+dd+"</b>")
+   +row("乗換",A.x??"-",B.x??"-","")
+   +row("運賃",yen(A.f),yen(B.f),dm(A.f,B.f))
+   +row("特急券など",yen(A.e),yen(B.e),dm(A.e,B.e))
+   +row("合計",yen(tot(A)),yen(tot(B)),dm(tot(A),tot(B)))+"</table><div class=\"route\"><b>経由した駅</b>\nA: "+esc(A.st||"-")+"\nB: "+esc(B.st||"-")+"</div>";
+  summary="【比較】\n実質の所要時間: A "+dur(A.eff)+" / B "+dur(B.eff)+"(差 "+dd+")\n運賃: A "+yen(A.f)+" / B "+yen(B.f)+"\n特急券など: A "+yen(A.e)+" / B "+yen(B.e)+"\n乗換: A "+(A.x??"-")+"回 / B "+(B.x??"-")+"回\n経由した駅\nA: "+(A.st||"-")+"\nB: "+(B.st||"-")+"\n\n【A】"+A.cond+"\n"+A.route+"\n\n【B】"+B.cond+"\n"+B.route;
+}
+panel("A","A:1つ目の検索結果");panel("B","B:2つ目の検索結果");render();
+$("copy").onclick=()=>{const t=document.createElement("textarea");t.value=summary;document.body.appendChild(t);t.select();try{document.execCommand("copy")}catch(e){}t.remove()};
+</script>
+</body>
+</html>
